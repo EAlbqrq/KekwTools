@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  /* The card fills the window minus one fixed gap, so the margin is the same on every side. */
+  body { margin: 0; background: #121212; color: #eee; font: 14px "Segoe UI", sans-serif; padding: 12px;
+         user-select: none; overflow: hidden; display: flex; }
+  .card { flex: 1; display: flex; flex-direction: column; justify-content: center;
+          background: #1e1e1e; border: 1px solid #333; border-radius: 14px; padding: 14px 18px; }
+  .card[hidden] { display: none; }
+  button.mode { display: block; margin: 0 auto 6px; width: 150px; height: 36px; background: #2c2f33; color: #fff;
+                border: 1px solid #4a4e56; border-radius: 6px; font: 600 14px "Segoe UI", sans-serif; cursor: pointer; }
+  button.mode:hover:not(:disabled) { background: #3a3e44; border-color: #6aa0ff; }
+  .row { display: grid; grid-template-columns: 34px 1fr 24px 1.3fr; gap: 8px; align-items: center; margin: 12px 0; }
+  .row label { color: #aaa; }
+  .center { text-align: center; color: #aaa; }
+  select, input, button.btn {
+    background: #2c2f33; color: #eee; border: 1px solid #3a3d42; border-radius: 6px;
+    height: 34px; padding: 0 10px; font: inherit; width: 100%;
+  }
+  button.btn { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: center; }
+  button.btn:hover, select:hover { border-color: #5a5e66; }
+  button.go { width: 100px; height: 32px; background: #c62828; color: #fff;
+              border: 0; border-radius: 6px; font: 600 13px "Segoe UI", sans-serif; cursor: pointer; }
+  button.go:hover:not(:disabled) { background: #e53935; }
+  button:disabled { opacity: .45; cursor: default; }
+  input.dim { text-align: center; }
+  input.auto { opacity: .35; cursor: pointer; }
+  .footer { display: flex; justify-content: center; align-items: center; gap: 28px; margin-top: 6px; }
+  .check { display: flex; align-items: center; gap: 10px; color: #ccc; }
+  .check input { width: 18px; height: 18px; accent-color: #c62828; }
+  .info { font-size: 12px; color: #888; text-align: center; height: 16px; margin-top: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  progress { width: 100%; height: 4px; margin-top: 6px; accent-color: #c62828; visibility: hidden; }
+</style>
+</head>
+<body>
+
+<div class="card" id="convertCard">
+  <button class="mode" title="Switch to Resize" onclick="setMode('resize')">Convert ⇄</button>
+  <div class="row">
+    <label>all</label>
+    <select id="cSource">
+      <option value="images">images</option><option value="png">png</option>
+      <option value="jpeg">jpeg</option><option value="webp">webp</option>
+    </select>
+    <span class="center">in</span>
+    <button class="btn" id="cSrc">Choose folder</button>
+  </div>
+  <div class="row">
+    <label>to</label>
+    <select id="cTarget">
+      <option value="png">.png</option><option value="jpeg">.jpeg</option>
+      <option value="webp">.webp</option><option value="ico">.ico</option>
+    </select>
+    <span class="center">in</span>
+    <button class="btn" id="cDst">Same folder</button>
+  </div>
+  <div class="footer">
+    <div class="check"><label for="cDelete">Delete originals</label><input type="checkbox" id="cDelete"></div>
+    <button class="go" id="convertGo" disabled>Start</button>
+  </div>
+  <div class="info" id="cInfo"></div>
+  <progress id="cBar" max="1" value="0"></progress>
+</div>
+
+<div class="card" id="resizeCard" hidden>
+  <button class="mode" title="Switch to Convert" onclick="setMode('convert')">Resize ⇄</button>
+  <div class="row">
+    <label>all</label>
+    <select id="rSource">
+      <option value="images">images</option><option value="png">png</option>
+      <option value="jpeg">jpeg</option><option value="webp">webp</option>
+    </select>
+    <span class="center">in</span>
+    <button class="btn" id="rSrc">Choose folder</button>
+  </div>
+  <div class="row" style="grid-template-columns: 34px 1fr 24px 1fr;">
+    <label>to</label>
+    <input class="dim" id="rH" type="number" min="1" placeholder="height">
+    <span class="center">×</span>
+    <input class="dim" id="rW" type="number" min="1" placeholder="width">
+  </div>
+  <div class="footer">
+    <div class="check"><label for="rRatio">Original ratio</label><input type="checkbox" id="rRatio"></div>
+    <button class="go" id="resizeGo" disabled>Start</button>
+  </div>
+  <div class="info" id="rInfo"></div>
+  <progress id="rBar" max="1" value="0"></progress>
+</div>
+
+
+<script>
+const $ = id => document.getElementById(id);
+const st = { cSrc: null, cDst: null, rSrc: null, active: 'rH', busy: false, mode: 'convert' };
+
+const api = () => window.pywebview.api;
+
+async function count(folder, source, infoEl, extra = '') {
+  if (!folder) { infoEl.textContent = extra; return 0; }
+  const n = await api().count(folder, source);
+  infoEl.textContent = (n < 0 ? 'Cannot read folder' : `${n} file${n === 1 ? '' : 's'} found`) + (extra ? ' · ' + extra : '');
+  return n;
+}
+
+function setFolderBtn(btn, path, empty) {
+  btn.textContent = path || empty;
+  btn.title = path || '';
+}
+
+// ---------- Convert ----------
+async function refreshConvert() {
+  const n = await count(st.cSrc, $('cSource').value, $('cInfo'));
+  $('convertGo').disabled = st.busy || !st.cSrc || n <= 0;
+}
+$('cSrc').onclick = async () => {
+  const p = await api().pick_folder(); if (!p) return;
+  st.cSrc = p; setFolderBtn($('cSrc'), p, 'Choose folder'); refreshConvert();
+};
+$('cDst').onclick = async () => {
+  const p = await api().pick_folder(); if (!p) return;
+  st.cDst = p; setFolderBtn($('cDst'), p, 'Same folder');
+};
+$('cSource').onchange = refreshConvert;
+$('convertGo').onclick = async () => {
+  const dst = st.cDst || st.cSrc;
+  if ($('cDelete').checked &&
+      !confirm('Original files will be deleted after they are converted. This cannot be undone. Continue?')) return;
+  start(await api().convert(st.cSrc, $('cSource').value, $('cTarget').value, dst, $('cDelete').checked));
+};
+
+// ---------- Resize ----------
+function applyRatio() {
+  const on = $('rRatio').checked;
+  for (const id of ['rH', 'rW']) {
+    const auto = on && id !== st.active;
+    $(id).classList.toggle('auto', auto);
+    $(id).readOnly = auto;
+    if (auto) { $(id).value = ''; $(id).placeholder = 'auto'; }
+    else $(id).placeholder = id === 'rH' ? 'height' : 'width';
+  }
+  refreshResize();
+}
+for (const id of ['rH', 'rW']) {
+  // Clicking the greyed-out field makes it the one you edit, and greys the other.
+  $(id).addEventListener('mousedown', () => {
+    if ($('rRatio').checked && st.active !== id) { st.active = id; applyRatio(); setTimeout(() => $(id).focus()); }
+  });
+  $(id).oninput = refreshResize;
+}
+$('rRatio').onchange = () => {
+  if ($('rRatio').checked && !$('rH').value && $('rW').value) st.active = 'rW';
+  applyRatio();
+};
+
+function dims() {
+  const h = parseInt($('rH').value) || 0, w = parseInt($('rW').value) || 0;
+  if ($('rRatio').checked) return st.active === 'rH' ? [h, 0] : [0, w];
+  return [h, w];
+}
+async function refreshResize() {
+  const n = await count(st.rSrc, $('rSource').value, $('rInfo'));
+  const [h, w] = dims();
+  const ok = $('rRatio').checked ? (h > 0 || w > 0) : (h > 0 && w > 0);
+  $('resizeGo').disabled = st.busy || !st.rSrc || n <= 0 || !ok;
+}
+$('rSrc').onclick = async () => {
+  const p = await api().pick_folder(); if (!p) return;
+  st.rSrc = p; setFolderBtn($('rSrc'), p, 'Choose folder'); refreshResize();
+};
+$('rSource').onchange = refreshResize;
+$('resizeGo').onclick = async () => {
+  if (!confirm('Resized images replace the originals in this folder. This cannot be undone. Continue?')) return;
+  const [h, w] = dims();
+  start(await api().resize(st.rSrc, $('rSource').value, h || null, w || null));
+};
+
+// ---------- Mode ----------
+function setMode(m) {
+  if (st.busy) return;
+  $('convertCard').hidden = m !== 'convert';
+  $('resizeCard').hidden = m !== 'resize';
+  st.mode = m;
+}
+
+// ---------- Progress ----------
+// Status goes in the active card's info line; the full error list pops up only if something failed.
+const info = () => $(st.mode === 'convert' ? 'cInfo' : 'rInfo');
+const bar = () => $(st.mode === 'convert' ? 'cBar' : 'rBar');
+function start(ok) {
+  if (!ok) { info().textContent = 'Already working…'; return; }
+  st.busy = true; $('convertGo').disabled = $('resizeGo').disabled = true;
+  document.querySelectorAll('button.mode').forEach(b => b.disabled = true);
+  bar().style.visibility = 'visible'; bar().value = 0;
+  info().textContent = 'Working…';
+}
+function onProgress(i, n, name) {
+  bar().max = n; bar().value = i;
+  info().textContent = `${i}/${n}  ${name}`;
+}
+async function onFinished(msg) {
+  st.busy = false; bar().style.visibility = 'hidden';
+  document.querySelectorAll('button.mode').forEach(b => b.disabled = false);
+  const [summary, ...details] = msg.split('\n');
+  await Promise.all([refreshConvert(), refreshResize()]);  // these rewrite the info line, so go first
+  info().textContent = summary;
+  if (details.length) alert(msg);
+}
+</script>
+</body>
+</html>
